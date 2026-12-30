@@ -1,4 +1,26 @@
-# -*- coding: utf-8 -*-
+# @title ⚙️ SALVATAGGIO CONFIGURAZIONE ('1.py' e '1.txt')
+import os
+
+# 1. Creazione pulita del file delle librerie (1.txt)
+librerie = [
+    "eccodes",
+    "cfgrib",
+    "xarray",
+    "numpy",
+    "matplotlib",
+    "cartopy",
+    "scipy",
+    "requests",
+    "beautifulsoup4",
+    "netCDF4"
+]
+
+with open("1.txt", "w", encoding="utf-8") as f:
+    for lib in librerie:
+        f.write(lib + "\n")
+
+# 2. Creazione dello script Python principale (1.py) collegato direttamente al DWD con URL e nomi corretti
+script_content = """# -*- coding: utf-8 -*-
 import os, re, time, bz2, zipfile
 from pathlib import Path
 from urllib.parse import urljoin
@@ -47,46 +69,55 @@ def get_soup(url):
 
 def get_latest_run():
     # Le cartelle sul DWD sono strutturate con l'ora della run (00, 06, 12, 18)
-    # Verifichiamo direttamente l'indice della variabile
     soup = get_soup(DWD_BASE_URL + "snow_con/")
     runs = []
     for a in soup.select("a[href]"):
         href = a.get("href", "")
-        if re.fullmatch(r"\d{2}/", href):
-            runs.append(href.replace("/", ""))
+        name = href.strip("/")
+        if re.fullmatch(r"\\d{2}", name):
+            runs.append(name)
     if not runs:
         raise RuntimeError("Impossibile determinare le ore delle run sul server DWD.")
-    return sorted(runs)[-1]
+    selected_run = sorted(runs)[-1]
+    print(f"-> Ora della run DWD selezionata: {selected_run} UTC")
+    return selected_run
 
 def get_grib_urls_for_run(run, variable):
-    # I percorsi DWD richiedono il nome della variabile minuscolo e l'ora della run
     folder_url = f"{DWD_BASE_URL}{variable}/{run}/"
+    print(f"-> Scansione della directory DWD per {variable}: {folder_url}")
     soup = get_soup(folder_url)
     urls = {}
+    count = 0
     for a in soup.select("a[href]"):
         href = a.get("href", "")
         if ".grib2.bz2" in href:
-            m = re.search(r"_(\d{3})_2d_", href)
+            # Il pattern cerca il lead time a tre cifre, ad esempio _024_ o _120_
+            m = re.search(r"_(\\d{3})_", href)
             if m:
                 step = int(m.group(1))
                 urls[step] = urljoin(folder_url, href)
+                count += 1
+    print(f"   Trovati {count} file GRIB2 compressi per {variable}")
     return urls
 
 def download_and_decompress(url, dest_path):
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     temp_bz2 = dest_path.with_suffix(".bz2")
 
+    print(f"   Download in corso da: {url}")
     with SESSION.get(url, stream=True, timeout=REQUEST_TIMEOUT) as r:
         r.raise_for_status()
         with open(temp_bz2, "wb") as f:
             for chunk in r.iter_content(chunk_size=512 * 1024):
                 f.write(chunk)
 
+    print(f"   Decompressione BZ2 in corso per: {dest_path.name}")
     with bz2.BZ2File(temp_bz2, "rb") as f_in:
         with open(dest_path, "wb") as f_out:
             shutil_copyfileobj(f_in, f_out)
 
     temp_bz2.unlink(missing_ok=True)
+    print(f"   Salvataggio completato: {dest_path} (Dimensione: {dest_path.stat().st_size / (1024*1024):.2f} MB)")
     return dest_path
 
 def shutil_copyfileobj(fsrc, fdst, length=1024*1024):
@@ -167,7 +198,7 @@ def plot_map(field, lat, lon, run, hours):
         txt.set_path_effects([path_effects.Stroke(linewidth=2.5, foreground="#111a1c"), path_effects.Normal()])
 
     ax.set_title("PMG ICON-EU 7km NEVE — ITALIA ED EUROPA HD (DWD)", color="white", fontsize=14, fontweight="bold", pad=15)
-    ax.text(0.985, 0.985, f"PMG | ICON-EU\nRun {run} UTC\nAccumulo: 0–{hours}h", transform=ax.transAxes, ha="right", va="top", color="white", fontsize=9.5, fontweight="bold", bbox=dict(boxstyle="round,pad=0.4", facecolor="#1c2022", edgecolor="#707d80", alpha=0.9), zorder=10)
+    ax.text(0.985, 0.985, f"PMG | ICON-EU\\nRun {run} UTC\\nAccumulo: 0–{hours}h", transform=ax.transAxes, ha="right", va="top", color="white", fontsize=9.5, fontweight="bold", bbox=dict(boxstyle="round,pad=0.4", facecolor="#1c2022", edgecolor="#707d80", alpha=0.9), zorder=10)
     fig.savefig(OUTPUT_DIR / f"PMG_ICONEU_NEVE_{hours}H.png", dpi=DPI, facecolor=fig.get_facecolor(), bbox_inches="tight")
     plt.close(fig)
 
@@ -187,7 +218,7 @@ def main():
         targets = [steps_available[-1]]
 
     for h in targets:
-        print(f"\n--- Elaborazione accumulo +{h}h ---")
+        print(f"\\n--- Elaborazione accumulo +{h}h ---")
         path_con = OUTPUT_DIR / "grib" / f"snow_con_{run}_{h}.grib2"
         path_gsp = OUTPUT_DIR / "grib" / f"snow_gsp_{run}_{h}.grib2"
 
@@ -222,7 +253,12 @@ def main():
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
         for p in OUTPUT_DIR.glob("PMG_ICONEU_NEVE_*.png"):
             z.write(p, arcname=p.name)
-    print("\nCompletato con successo!")
+    print("\\nCompletato con successo!")
 
 if __name__ == '__main__':
-    main()
+    main()"""
+
+with open("1.py", "w", encoding="utf-8") as f:
+    f.write(script_content)
+
+print("✅ File '1.py' e '1.txt' creati correttamente e configurati per scaricare direttamente dal DWD!")
