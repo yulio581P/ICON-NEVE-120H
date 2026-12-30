@@ -1,4 +1,4 @@
-import os, re, time, zipfile
+import os, re, time, bz2, zipfile
 from pathlib import Path
 from urllib.parse import urljoin
 import requests
@@ -19,8 +19,7 @@ LAT_MIN, LAT_MAX = 36.0, 48.0
 MAP_MARGIN = 0.1
 
 FORECAST_HOURS = [24, 48, 72, 96, 120]
-RUN_PREFERENCE = 'latest'
-DOWNLOAD_PAUSE_SECONDS = 4
+DOWNLOAD_PAUSE_SECONDS = 2
 REQUEST_TIMEOUT = 180
 SNOW_TO_CM = 1.0
 MAX_PEAK_LABELS = 15
@@ -29,136 +28,147 @@ MIN_PEAK_CM = 1.0
 DPI = 200
 FIGSIZE = (12, 10)
 OUTPUT_DIR = Path('output_neve_iconeu')
-BASE_URL = 'https://meteohub.agenziaitaliameteo.it/nwp/ICON-EU_SURFACE_PRESSURE_LEVELS/'
-VARIABLES = ['SNOW_CON', 'SNOW_GSP']
+
+# URL DWD OpenData per il modello ICON-EU
+DWD_BASE_URL = 'https://opendata.dwd.de/weather/nwp/icon-eu/grib/'
+VARIABLES = ['snow_con', 'snow_gsp']
 
 LEVELS_CM = [0.5, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 18, 20, 22, 25, 28, 30, 32, 35, 38, 40, 42, 45, 48, 50, 52, 55, 58, 60, 65, 70, 75, 80, 85, 90, 100]
 COLORS = ['#164C50', '#195B60', '#1D6A70', '#237A80', '#2B8A90', '#359AA0', '#43AAB0', '#55B9BE', '#69C7CB', '#7DD3D5', '#91DDDC', '#A4E4DF', '#B6EAE2', '#C7EFE6', '#D7F3EA', '#E5F7EF', '#F0FAF4', '#F0FCFA', '#164C50', '#195B60', '#1D6A70', '#237A80', '#2B8A90', '#359AA0', '#43AAB0', '#55B9BE', '#69C7CB', '#7DD3D5', '#91DDDC', '#A4E4DF', '#B6EAE2', '#C7EFE6', '#D7F3EA', '#E5F7EF', '#F0FAF4', '#F0FCFA', '#FFFFFF', '#FFFFFF']
 
 SESSION = requests.Session()
-SESSION.headers.update({"User-Agent": "Mozilla/5.0 PMG-ICONEU-Neve/1.0"})
+SESSION.headers.update({"User-Agent": "Mozilla/5.0 PMG-DWD-Neve/1.0"})
 
 def get_soup(url):
     r = SESSION.get(url, timeout=REQUEST_TIMEOUT)
     r.raise_for_status()
     return BeautifulSoup(r.text, "html.parser")
 
-def list_dirs(url):
-    soup = get_soup(url)
-    found = []
+def get_latest_run():
+    # Trova l'ora della run più recente disponibile sul server DWD
+    soup = get_soup(DWD_BASE_URL + "snow_con/")
+    runs = []
     for a in soup.select("a[href]"):
         href = a.get("href", "")
-        name = href.strip("/")
-        if re.fullmatch(r"20\\d{8}", name):
-            found.append(name)
-    return sorted(set(found))
-
-def choose_run():
-    runs = list_dirs(BASE_URL)
+        if re.fullmatch(r"\\d{2}/", href):
+            runs.append(href.replace("/", ""))
     if not runs:
-        raise RuntimeError("Nessuna cartella run trovata su MeteoHub.")
-    return runs[-1]
+        raise RuntimeError("Impossibile determinare le ore delle run sul server DWD.")
+    return sorted(runs)[-1]
 
-def find_grib_file(run, variable):
-    folder = urljoin(BASE_URL, f"{run}/{variable}/")
-    soup = get_soup(folder)
-    links = []
+def get_grib_urls_for_run(run, variable):
+    # Elenca tutti i file .bz2 per la variabile e la run scelta
+    folder_url = f"{DWD_BASE_URL}{variable}/{run}/"
+    soup = get_soup(folder_url)
+    urls = {}
     for a in soup.select("a[href]"):
         href = a.get("href", "")
-        if href and not href.startswith("?") and not href.startswith("../"):
-            links.append(urljoin(folder, href))
-    candidates = [u for u in links if any(x in u.lower() for x in (".grib", ".grb", ".bz2", ".gz"))]
-    if not candidates:
-        candidates = [u for u in links if u.rstrip("/").split("/")[-1] not in ("", variable)]
-    if not candidates:
-        raise RuntimeError(f"Nessun file trovato per {variable} nella run {run}.")
-    return candidates[0]
+        # Cerchiamo file del tipo: icon-eu_europe_regular-lat-lon_single-level_YYYYMMDDHH_FFF_2d_snow_con.grib2.bz2
+        if ".grib2.bz2" in href:
+            m = re.search(r"_(\\d{3})_2d_", href)
+            if m:
+                step = int(m.group(1))
+                urls[step] = urljoin(folder_url, href)
+    return urls
 
-def download_file(url, destination):
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.exists() and destination.stat().st_size > 1000:
-        return destination
+def download_and_decompress(url, dest_path):
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    temp_bz2 = dest_path.with_suffix(".bz2")
+    
+    # Download del file compresso bz2
     with SESSION.get(url, stream=True, timeout=REQUEST_TIMEOUT) as r:
         r.raise_for_status()
-        with open(destination, "wb") as f:
-            for chunk in r.iter_content(chunk_size=1024 * 1024):
-                if chunk:
-                    f.write(chunk)
-    return destination
+        with open(temp_bz2, "wb") as f:
+            for chunk in r.iter_content(chunk_size=512 * 1024):
+                f.write(chunk)
+                
+    # Decompressione in formato GRIB2
+    with bz2.BZ2File(temp_bz2, "rb") as f_in:
+        with open(dest_path, "wb") as f_out:
+            shutil_copyfileobj(f_in, f_out)
+            
+    temp_bz2.unlink(missing_ok=True)
+    return dest_path
 
-def step_hours(value):
-    if isinstance(value, np.timedelta64):
-        return float(value / np.timedelta64(1, "h"))
-    try:
-        return float(value)
-    except Exception:
-        s = str(value).lower()
-        m = re.search(r"(-?\\d+(?:\\.\\d+)?)\\s*(hour|hours|hr|h)", s)
-        if m: return float(m.group(1))
-        raise ValueError(f"Step non riconosciuto: {value}")
+def shutil_copyfileobj(fsrc, fdst, length=1024*1024):
+    while True:
+        buf = fsrc.read(length)
+        if not buf:
+            break
+        fdst.write(buf)
 
-def open_grib(path):
-    datasets = cfgrib.open_datasets(str(path), backend_kwargs={"indexpath": ""})
-    if not isinstance(datasets, list): datasets = [datasets]
-    return datasets
-
-def find_snow_field(path, expected):
-    datasets = open_grib(path)
-    for ds in datasets:
-        for name, da in ds.data_vars.items():
-            short = str(da.attrs.get("GRIB_shortName", "")).upper()
-            longn = str(da.attrs.get("long_name", "")).upper()
-            if expected in short or expected in name.upper() or "SNOW" in longn:
-                return ds, name
-    return datasets[0], list(datasets[0].data_vars)[0]
-
-def extract_cumulative(path, variable):
-    ds, name = find_snow_field(path, variable)
-    da = ds[name]
-    step_dim = "step" if "step" in da.dims or "step" in ds.coords else da.dims[0]
-    steps = [step_hours(v) for v in da[step_dim].values]
-    order = np.argsort(steps)
-    steps = np.asarray(steps)[order]
-    da = da.isel({step_dim: order})
+def extract_grib_data(path):
+    # Estrae i dati dal singolo file GRIB2 scaricato dal DWD
+    ds = cfgrib.open_dataset(str(path), backend_kwargs={"indexpath": ""})
     lat = ds["latitude"].values
     lon = ds["longitude"].values
     if lat.ndim == 1:
         lon, lat = np.meshgrid(lon, lat)
-    da = da.squeeze(drop=True)
-    values = np.asarray(da.values, dtype=float)
-    if values.ndim == 2: values = values[None, :, :]
+    
+    var_name = list(ds.data_vars)[0]
+    values = ds[var_name].values
+    units = ds[var_name].attrs.get("units", "kg m**-2")
     ds.close()
-    return steps, values, lat, lon, str(da.attrs.get("units", "")).lower()
+    return values, lat, lon, units
 
-def crop_grid(lat2d, lon2d, arrays):
-    mask = ((lon2d >= LON_MIN - MAP_MARGIN) & (lon2d <= LON_MAX + MAP_MARGIN) & (lat2d >= LAT_MIN - MAP_MARGIN) & (lat2d <= LAT_MAX + MAP_MARGIN))
-    iy, ix = np.where(mask)
-    ys = slice(max(0, iy.min()-2), min(lat2d.shape[0], iy.max()+3))
-    xs = slice(max(0, ix.min()-2), min(lat2d.shape[1], ix.max()+3))
-    return lat2d[ys, xs], lon2d[ys, xs], [a[:, ys, xs] for a in arrays]
-
-def nearest_step_index(steps, target):
-    return int(np.argmin(np.abs(np.asarray(steps, dtype=float) - target)))
-
-def snow_cm_at_targets(run, files):
-    data = {}
-    grid = None
-    for variable in VARIABLES:
-        path = files[variable]
-        steps, arr, lat, lon, units = extract_cumulative(path, variable)
-        if grid is None: grid = (lat, lon, steps)
-        data[variable] = {"steps": steps, "arr": arr, "units": units}
-    steps = data[VARIABLES[0]]["steps"]
-    total = data["SNOW_CON"]["arr"] + data["SNOW_GSP"]["arr"]
-    i0 = nearest_step_index(steps, 0)
-    total = np.maximum(total - total[i0:i0+1, :, :], 0.0)
-    if (data["SNOW_GSP"]["units"] or data["SNOW_CON"]["units"]).lower() in ("m", "meter"):
-        total = total * 1000.0
-    total_cm = total * SNOW_TO_CM
-    out = {h: total_cm[nearest_step_index(steps, h)] for h in FORECAST_HOURS}
-    lat, lon = grid[0], grid[1]
-    lat, lon, cropped = crop_grid(lat, lon, [np.stack([out[h] for h in FORECAST_HOURS])])
-    return lat, lon, {h: cropped[0][i] for i, h in enumerate(FORECAST_HOURS)}
+def main():
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    run = get_latest_run()
+    print(f"Run DWD più recente individuata: {run} UTC")
+    
+    # Otteniamo tutti i link per le variabili
+    urls_con = get_grib_urls_for_run(run, 'snow_con')
+    urls_gsp = get_grib_urls_for_run(run, 'snow_gsp')
+    
+    steps_available = sorted(list(set(urls_con.keys()) & set(urls_gsp.keys())))
+    print(f"Step disponibili sul DWD per questa run: {steps_available}")
+    
+    # Definiamo i target cumulativi richiesti
+    targets = [h for h in FORECAST_HOURS if h in steps_available]
+    if not targets:
+        targets = [steps_available[-1]]
+        
+    for h in targets:
+        print(f"\\n--- Elaborazione accumulo +{h}h ---")
+        path_con = OUTPUT_DIR / "grib" / f"snow_con_{run}_{h}.grib2"
+        path_gsp = OUTPUT_DIR / "grib" / f"snow_gsp_{run}_{h}.grib2"
+        
+        print(f"Download e decompress di SNOW_CON +{h}h...")
+        download_and_decompress(urls_con[h], path_con)
+        time.sleep(DOWNLOAD_PAUSE_SECONDS)
+        
+        print(f"Download e decompress di SNOW_GSP +{h}h...")
+        download_and_decompress(urls_gsp[h], path_gsp)
+        time.sleep(DOWNLOAD_PAUSE_SECONDS)
+        
+        # Lettura dei dati
+        val_con, lat, lon, units = extract_grib_data(path_con)
+        val_gsp, _, _, _ = extract_grib_data(path_gsp)
+        
+        # Calcolo dell'accumulo cumulativo totale
+        total_snow = val_con + val_gsp
+        if units in ("m", "meter"):
+            total_snow = total_snow * 1000.0
+        total_cm = total_snow * SNOW_TO_CM
+        
+        # Crop della griglia sull'area italiana/europea desiderata
+        mask = ((lon >= LON_MIN - MAP_MARGIN) & (lon <= LON_MAX + MAP_MARGIN) & (lat >= LAT_MIN - MAP_MARGIN) & (lat <= LAT_MAX + MAP_MARGIN))
+        iy, ix = np.where(mask)
+        ys = slice(max(0, iy.min()-2), min(lat.shape[0], iy.max()+3))
+        xs = slice(max(0, ix.min()-2), min(lat.shape[1], ix.max()+3))
+        
+        lat_crop, lon_crop = lat[ys, xs], lon[ys, xs]
+        field_crop = total_cm[ys, xs]
+        
+        print(f"Generazione mappa per +{h}h...")
+        plot_map(field_crop, lat_crop, lon_crop, run, h)
+        
+    # Creazione file ZIP finale
+    zip_path = OUTPUT_DIR / "PMG_ICONEU_NEVE_120H.zip"
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in OUTPUT_DIR.glob("PMG_ICONEU_NEVE_*.png"):
+            z.write(p, arcname=p.name)
+    print("\\nCompletato con successo!")
 
 def local_maxima(field, lat, lon):
     finite = np.isfinite(field)
@@ -217,34 +227,10 @@ def plot_map(field, lat, lon, run, hours):
         txt = ax.text(lon[y, x], lat[y, x], f"{val:.0f} cm", color="#ffffff", fontsize=9, fontweight="bold", ha="center", va="bottom", transform=ccrs.PlateCarree(), zorder=9)
         txt.set_path_effects([path_effects.Stroke(linewidth=2.5, foreground="#111a1c"), path_effects.Normal()])
 
-    ax.set_title("PMG ICON-EU 7km NEVE — ITALIA ED EUROPA HD", color="white", fontsize=14, fontweight="bold", pad=15)
-    ax.text(0.985, 0.985, f"PMG | ICON-EU\\nRun {run[:8]} {run[-2:]} UTC\\nAccumulo: 0–{hours}h", transform=ax.transAxes, ha="right", va="top", color="white", fontsize=9.5, fontweight="bold", bbox=dict(boxstyle="round,pad=0.4", facecolor="#1c2022", edgecolor="#707d80", alpha=0.9), zorder=10)
+    ax.set_title("PMG ICON-EU 7km NEVE — ITALIA ED EUROPA HD (DWD)", color="white", fontsize=14, fontweight="bold", pad=15)
+    ax.text(0.985, 0.985, f"PMG | ICON-EU\\nRun {run} UTC\\nAccumulo: 0–{hours}h", transform=ax.transAxes, ha="right", va="top", color="white", fontsize=9.5, fontweight="bold", bbox=dict(boxstyle="round,pad=0.4", facecolor="#1c2022", edgecolor="#707d80", alpha=0.9), zorder=10)
     fig.savefig(OUTPUT_DIR / f"PMG_ICONEU_NEVE_{hours}H.png", dpi=DPI, facecolor=fig.get_facecolor(), bbox_inches="tight")
     plt.close(fig)
-
-def main():
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    run = choose_run()
-    print(f"Run ICON-EU selezionata: {run}")
-    files = {}
-    for i, variable in enumerate(VARIABLES):
-        url = find_grib_file(run, variable)
-        destination = OUTPUT_DIR / "grib" / f"{variable}_{run}.grib2"
-        print(f"Download {variable}: {url}")
-        files[variable] = download_file(url, destination)
-        if i < len(VARIABLES)-1:
-            time.sleep(DOWNLOAD_PAUSE_SECONDS)
-
-    lat, lon, maps = snow_cm_at_targets(run, files)
-    for hours in FORECAST_HOURS:
-        print(f"Creo mappa accumulo {hours}h...")
-        plot_map(maps[hours], lat, lon, run, hours)
-
-    zip_path = OUTPUT_DIR / "PMG_ICONEU_NEVE_120H.zip"
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-        for p in OUTPUT_DIR.glob("PMG_ICONEU_NEVE_*.png"):
-            z.write(p, arcname=p.name)
-    print("Completato!")
 
 if __name__ == '__main__':
     main()
