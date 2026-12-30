@@ -1,4 +1,26 @@
-# -*- coding: utf-8 -*-
+# @title ⚙️ SALVATAGGIO CONFIGURAZIONE ('1.py' e '1.txt')
+import os
+
+# 1. Creazione pulita del file delle librerie (1.txt)
+librerie = [
+    "eccodes",
+    "cfgrib",
+    "xarray",
+    "numpy",
+    "matplotlib",
+    "cartopy",
+    "scipy",
+    "requests",
+    "beautifulsoup4",
+    "netCDF4"
+]
+
+with open("1.txt", "w", encoding="utf-8") as f:
+    for lib in librerie:
+        f.write(lib + "\n")
+
+# 2. Creazione dello script Python principale (1.py) collegato direttamente al DWD con URL e nomi corretti
+script_content = """# -*- coding: utf-8 --*-
 import os, re, time, bz2, zipfile
 from pathlib import Path
 from urllib.parse import urljoin
@@ -52,7 +74,7 @@ def get_latest_run():
     for a in soup.select("a[href]"):
         href = a.get("href", "")
         name = href.strip("/")
-        if re.fullmatch(r"\d{2}", name):
+        if re.fullmatch(r"\\d{2}", name):
             runs.append(name)
     if not runs:
         raise RuntimeError("Impossibile determinare le ore delle run sul server DWD.")
@@ -70,7 +92,7 @@ def get_grib_urls_for_run(run, variable):
         href = a.get("href", "")
         if ".grib2.bz2" in href:
             # Il pattern cerca il lead time a tre cifre, ad esempio _024_ o _120_
-            m = re.search(r"_(\d{3})_", href)
+            m = re.search(r"_(\\d{3})_", href)
             if m:
                 step = int(m.group(1))
                 urls[step] = urljoin(folder_url, href)
@@ -196,7 +218,7 @@ def main():
         targets = [steps_available[-1]]
 
     for h in targets:
-        print(f"\n--- Elaborazione accumulo +{h}h ---")
+        print(f"\\n--- Elaborazione accumulo +{h}h ---")
         path_con = OUTPUT_DIR / "grib" / f"snow_con_{run}_{h}.grib2"
         path_gsp = OUTPUT_DIR / "grib" / f"snow_gsp_{run}_{h}.grib2"
 
@@ -231,7 +253,12 @@ def main():
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
         for p in OUTPUT_DIR.glob("PMG_ICONEU_NEVE_*.png"):
             z.write(p, arcname=p.name)
-    print("\nCompletato con successo!")
+    print("\\nCompletato con successo!")
 
 if __name__ == '__main__':
-    main()
+    main()"""
+
+with open("1.py", "w", encoding="utf-8") as f:
+    f.write(script_content)
+
+print("✅ File '1.py' e '1.txt' creati correttamente e configurati per scaricare direttamente dal DWD!")
