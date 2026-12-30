@@ -1,0 +1,40 @@
+name: Aggiornamento Automatico Mappe ICON-EU
+
+on:
+  schedule:
+    - cron: '30 8 * * *'  # Esegui ogni giorno alle 08:30 UTC (09:30 Italiane)
+  workflow_dispatch:     # Permette anche l'avvio manuale cliccando un bottone su GitHub
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout del repository
+      uses: actions/checkout@v3
+
+    - name: Configura Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.10'
+
+    - name: Installa dipendenze di sistema (eccodes)
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libeccodes-dev libproj-dev libgeos-dev
+
+    - name: Installa pacchetti Python
+      run: |
+        pip install -r 1.txt
+
+    - name: Esegui lo script delle mappe ICON-EU
+      run: |
+        python 1.py
+
+    - name: Commit e Push delle nuove mappe su GitHub
+      run: |
+        git config --global user.name "GitHub Action"
+        git config --global user.email "actions@github.com"
+        git add -A
+        git commit -m "Mappe ICON-EU 120h aggiornate automaticamente" || exit 0
+        git push
