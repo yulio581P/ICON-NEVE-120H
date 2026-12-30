@@ -1,3 +1,26 @@
+# @title ⚙️ SALVATAGGIO CONFIGURAZIONE ('1.py' e '1.txt')
+import os
+
+# 1. Creazione pulita del file delle librerie (1.txt)
+librerie = [
+    "eccodes",
+    "cfgrib",
+    "xarray",
+    "numpy",
+    "matplotlib",
+    "cartopy",
+    "scipy",
+    "requests",
+    "beautifulsoup4",
+    "netCDF4"
+]
+
+with open("1.txt", "w", encoding="utf-8") as f:
+    for lib in librerie:
+        f.write(lib + "\n")
+
+# 2. Creazione dello script Python principale (1.py) collegato direttamente al DWD con URL e nomi corretti
+script_content = """# -*- coding: utf-8 -*-
 import os, re, time, bz2, zipfile
 from pathlib import Path
 from urllib.parse import urljoin
@@ -29,7 +52,7 @@ DPI = 200
 FIGSIZE = (12, 10)
 OUTPUT_DIR = Path('output_neve_iconeu')
 
-# URL DWD OpenData per il modello ICON-EU
+# URL DWD OpenData corretto (case-sensitive e strutturato)
 DWD_BASE_URL = 'https://opendata.dwd.de/weather/nwp/icon-eu/grib/'
 VARIABLES = ['snow_con', 'snow_gsp']
 
@@ -45,7 +68,8 @@ def get_soup(url):
     return BeautifulSoup(r.text, "html.parser")
 
 def get_latest_run():
-    # Trova l'ora della run più recente disponibile sul server DWD
+    # Le cartelle sul DWD sono strutturate con l'ora della run (00, 06, 12, 18)
+    # Verifichiamo direttamente l'indice della variabile
     soup = get_soup(DWD_BASE_URL + "snow_con/")
     runs = []
     for a in soup.select("a[href]"):
@@ -57,13 +81,12 @@ def get_latest_run():
     return sorted(runs)[-1]
 
 def get_grib_urls_for_run(run, variable):
-    # Elenca tutti i file .bz2 per la variabile e la run scelta
+    # I percorsi DWD richiedono il nome della variabile minuscolo e l'ora della run
     folder_url = f"{DWD_BASE_URL}{variable}/{run}/"
     soup = get_soup(folder_url)
     urls = {}
     for a in soup.select("a[href]"):
         href = a.get("href", "")
-        # Cerchiamo file del tipo: icon-eu_europe_regular-lat-lon_single-level_YYYYMMDDHH_FFF_2d_snow_con.grib2.bz2
         if ".grib2.bz2" in href:
             m = re.search(r"_(\\d{3})_2d_", href)
             if m:
@@ -74,19 +97,17 @@ def get_grib_urls_for_run(run, variable):
 def download_and_decompress(url, dest_path):
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     temp_bz2 = dest_path.with_suffix(".bz2")
-    
-    # Download del file compresso bz2
+
     with SESSION.get(url, stream=True, timeout=REQUEST_TIMEOUT) as r:
         r.raise_for_status()
         with open(temp_bz2, "wb") as f:
             for chunk in r.iter_content(chunk_size=512 * 1024):
                 f.write(chunk)
-                
-    # Decompressione in formato GRIB2
+
     with bz2.BZ2File(temp_bz2, "rb") as f_in:
         with open(dest_path, "wb") as f_out:
             shutil_copyfileobj(f_in, f_out)
-            
+
     temp_bz2.unlink(missing_ok=True)
     return dest_path
 
@@ -98,77 +119,17 @@ def shutil_copyfileobj(fsrc, fdst, length=1024*1024):
         fdst.write(buf)
 
 def extract_grib_data(path):
-    # Estrae i dati dal singolo file GRIB2 scaricato dal DWD
     ds = cfgrib.open_dataset(str(path), backend_kwargs={"indexpath": ""})
     lat = ds["latitude"].values
     lon = ds["longitude"].values
     if lat.ndim == 1:
         lon, lat = np.meshgrid(lon, lat)
-    
+
     var_name = list(ds.data_vars)[0]
     values = ds[var_name].values
     units = ds[var_name].attrs.get("units", "kg m**-2")
     ds.close()
     return values, lat, lon, units
-
-def main():
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    run = get_latest_run()
-    print(f"Run DWD più recente individuata: {run} UTC")
-    
-    # Otteniamo tutti i link per le variabili
-    urls_con = get_grib_urls_for_run(run, 'snow_con')
-    urls_gsp = get_grib_urls_for_run(run, 'snow_gsp')
-    
-    steps_available = sorted(list(set(urls_con.keys()) & set(urls_gsp.keys())))
-    print(f"Step disponibili sul DWD per questa run: {steps_available}")
-    
-    # Definiamo i target cumulativi richiesti
-    targets = [h for h in FORECAST_HOURS if h in steps_available]
-    if not targets:
-        targets = [steps_available[-1]]
-        
-    for h in targets:
-        print(f"\\n--- Elaborazione accumulo +{h}h ---")
-        path_con = OUTPUT_DIR / "grib" / f"snow_con_{run}_{h}.grib2"
-        path_gsp = OUTPUT_DIR / "grib" / f"snow_gsp_{run}_{h}.grib2"
-        
-        print(f"Download e decompress di SNOW_CON +{h}h...")
-        download_and_decompress(urls_con[h], path_con)
-        time.sleep(DOWNLOAD_PAUSE_SECONDS)
-        
-        print(f"Download e decompress di SNOW_GSP +{h}h...")
-        download_and_decompress(urls_gsp[h], path_gsp)
-        time.sleep(DOWNLOAD_PAUSE_SECONDS)
-        
-        # Lettura dei dati
-        val_con, lat, lon, units = extract_grib_data(path_con)
-        val_gsp, _, _, _ = extract_grib_data(path_gsp)
-        
-        # Calcolo dell'accumulo cumulativo totale
-        total_snow = val_con + val_gsp
-        if units in ("m", "meter"):
-            total_snow = total_snow * 1000.0
-        total_cm = total_snow * SNOW_TO_CM
-        
-        # Crop della griglia sull'area italiana/europea desiderata
-        mask = ((lon >= LON_MIN - MAP_MARGIN) & (lon <= LON_MAX + MAP_MARGIN) & (lat >= LAT_MIN - MAP_MARGIN) & (lat <= LAT_MAX + MAP_MARGIN))
-        iy, ix = np.where(mask)
-        ys = slice(max(0, iy.min()-2), min(lat.shape[0], iy.max()+3))
-        xs = slice(max(0, ix.min()-2), min(lat.shape[1], ix.max()+3))
-        
-        lat_crop, lon_crop = lat[ys, xs], lon[ys, xs]
-        field_crop = total_cm[ys, xs]
-        
-        print(f"Generazione mappa per +{h}h...")
-        plot_map(field_crop, lat_crop, lon_crop, run, h)
-        
-    # Creazione file ZIP finale
-    zip_path = OUTPUT_DIR / "PMG_ICONEU_NEVE_120H.zip"
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-        for p in OUTPUT_DIR.glob("PMG_ICONEU_NEVE_*.png"):
-            z.write(p, arcname=p.name)
-    print("\\nCompletato con successo!")
 
 def local_maxima(field, lat, lon):
     finite = np.isfinite(field)
@@ -232,5 +193,63 @@ def plot_map(field, lat, lon, run, hours):
     fig.savefig(OUTPUT_DIR / f"PMG_ICONEU_NEVE_{hours}H.png", dpi=DPI, facecolor=fig.get_facecolor(), bbox_inches="tight")
     plt.close(fig)
 
+def main():
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    run = get_latest_run()
+    print(f"Run DWD più recente individuata: {run} UTC")
+
+    urls_con = get_grib_urls_for_run(run, 'snow_con')
+    urls_gsp = get_grib_urls_for_run(run, 'snow_gsp')
+
+    steps_available = sorted(list(set(urls_con.keys()) & set(urls_gsp.keys())))
+    print(f"Step disponibili sul DWD per questa run: {steps_available}")
+
+    targets = [h for h in FORECAST_HOURS if h in steps_available]
+    if not targets:
+        targets = [steps_available[-1]]
+
+    for h in targets:
+        print(f"\\n--- Elaborazione accumulo +{h}h ---")
+        path_con = OUTPUT_DIR / "grib" / f"snow_con_{run}_{h}.grib2"
+        path_gsp = OUTPUT_DIR / "grib" / f"snow_gsp_{run}_{h}.grib2"
+
+        print(f"Download e decompress di SNOW_CON +{h}h...")
+        download_and_decompress(urls_con[h], path_con)
+        time.sleep(DOWNLOAD_PAUSE_SECONDS)
+
+        print(f"Download e decompress di SNOW_GSP +{h}h...")
+        download_and_decompress(urls_gsp[h], path_gsp)
+        time.sleep(DOWNLOAD_PAUSE_SECONDS)
+
+        val_con, lat, lon, units = extract_grib_data(path_con)
+        val_gsp, _, _, _ = extract_grib_data(path_gsp)
+
+        total_snow = val_con + val_gsp
+        if units in ("m", "meter"):
+            total_snow = total_snow * 1000.0
+        total_cm = total_snow * SNOW_TO_CM
+
+        mask = ((lon >= LON_MIN - MAP_MARGIN) & (lon <= LON_MAX + MAP_MARGIN) & (lat >= LAT_MIN - MAP_MARGIN) & (lat <= LAT_MAX + MAP_MARGIN))
+        iy, ix = np.where(mask)
+        ys = slice(max(0, iy.min()-2), min(lat.shape[0], iy.max()+3))
+        xs = slice(max(0, ix.min()-2), min(lat.shape[1], ix.max()+3))
+
+        lat_crop, lon_crop = lat[ys, xs], lon[ys, xs]
+        field_crop = total_cm[ys, xs]
+
+        print(f"Generazione mappa per +{h}h...")
+        plot_map(field_crop, lat_crop, lon_crop, run, h)
+
+    zip_path = OUTPUT_DIR / "PMG_ICONEU_NEVE_120H.zip"
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in OUTPUT_DIR.glob("PMG_ICONEU_NEVE_*.png"):
+            z.write(p, arcname=p.name)
+    print("\\nCompletato con successo!")
+
 if __name__ == '__main__':
-    main()
+    main()"""
+
+with open("1.py", "w", encoding="utf-8") as f:
+    f.write(script_content)
+
+print("✅ File '1.py' e '1.txt' creati correttamente e configurati per scaricare direttamente dal DWD!")
