@@ -1,0 +1,10 @@
+eccodes
+ncfgrib
+nxarray
+nnumpy
+nmatplotlib
+ncartopy
+nscipy
+nrequests
+nbeautifulsoup4
+nnetCDF4
